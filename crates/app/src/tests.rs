@@ -3397,13 +3397,16 @@ fn right_click(view: &Entity<Explorer>, cx: &mut VisualTestContext, row: Option<
         first_mouse: false,
     };
     cx.update(|window, cx| {
-        view.update(cx, |v, cx| match row {
-            // Item menus open on release, so the press can still become a right-button drag.
-            Some(ix) => {
+        view.update(cx, |v, cx| {
+            if let Some(ix) = row {
+                // Item menus open on release, so the press can still become a right-button drag.
                 v.on_row_right_down(ix, &event, window, cx);
                 v.right_press_released(event.position, window, cx);
+            } else {
+                // Empty space arms the press too (#3064): the menu opens on release.
+                v.on_list_right_down(&event, window, cx);
+                v.right_press_released(event.position, window, cx);
             }
-            None => v.on_list_right_down(&event, window, cx),
         });
     });
     cx.run_until_parked();

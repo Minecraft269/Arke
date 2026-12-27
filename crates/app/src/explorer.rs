@@ -1181,7 +1181,8 @@ pub(crate) struct Explorer {
     column_view: columns::ColumnView,
     /// A drop whose menu is still open (Alt, or a right drag).
     pub(crate) pending_drop: Option<PendingDrop>,
-    /// Right button down on an item, not yet a drag (see `explorer/dnd.rs`).
+    /// Right button down on an item or on empty list space, not yet a drag (see
+    /// `explorer/dnd.rs`).
     pub(crate) right_press: Option<dnd::RightPress>,
     /// The list's sections: which are collapsed, and their layouts (`groups.rs` keeps them).
     sections: groups::Sections,

@@ -1150,6 +1150,102 @@ fn a_ctrl_marquee_flips_what_it_reaches(cx: &mut TestAppContext) {
     );
 }
 
+/// #3064: the right button on empty space draws a marquee once dragged, and lifting it opens the
+/// menu of what the box selected. A right click on empty space that doesn't move still clears
+/// the selection and opens the folder's menu.
+#[gpui::test]
+fn a_right_drag_from_empty_space_draws_a_marquee_and_opens_its_menu(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\m", 6);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\m");
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    cx.run_until_parked();
+    let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
+    assert!(
+        bounds.size.height > row * 8.,
+        "need empty space below the rows: {bounds:?}"
+    );
+    let x = bounds.left() + px(200.);
+    let start = point(x, bounds.top() + row * 6.5);
+    let end = point(x + px(40.), bounds.top() + row * 2.5);
+    // Pressing the right button on empty space opens nothing yet; the menu waits for the release.
+    cx.simulate_mouse_down(start, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert!(menu_labels(&view, cx).is_none(), "not before the release");
+    assert!(!view.update(cx, |v, _| v.marquee_started_for_test()));
+    // Dragging draws the box and selects the rows it reaches into; no file drag starts there.
+    cx.simulate_mouse_move(end, Some(MouseButton::Right), Modifiers::none());
+    assert!(view.update(cx, |v, _| v.marquee_started_for_test()));
+    let names = view.update(cx, |v, _| selected_names(v));
+    assert_eq!(names.len(), 4, "{names:?}");
+    cx.update(|_, cx| assert!(!cx.has_active_drag(), "no file drag from empty space"));
+    // Lifting the right button keeps the selection and opens its menu, not the folder's.
+    cx.simulate_mouse_up(end, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| selected_names(v)).len(), 4);
+    let labels = menu_labels(&view, cx).expect("the selection's menu opens");
+    assert_ne!(
+        labels.first(),
+        Some(&format!("{} ›", t!("menu.new"))),
+        "{labels:?}"
+    );
+    assert!(!view.update(cx, |v, _| v.marquee_started_for_test()));
+    // A plain right click on empty space (no drag) still clears the selection and shows the
+    // folder's menu.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.simulate_mouse_down(start, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(start, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.selection.is_empty()));
+    let labels = menu_labels(&view, cx).expect("the folder's menu opens");
+    assert_eq!(labels.first(), Some(&format!("{} ›", t!("menu.new"))));
+}
+
+/// #3064: Ctrl with a right-button drag from empty space flips what the box reaches, like the
+/// left button's box (#1950), and lifting it opens the menu of the selection left.
+#[gpui::test]
+fn a_ctrl_right_drag_marquee_flips_what_it_reaches(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let fs = FakeFs::new();
+    fs.insert_many(r"C:\m", 6);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\m");
+    wait_until(cx, &view, "load", loaded(r"C:\m"));
+    cx.run_until_parked();
+    let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
+    let all: Vec<String> = view.update(cx, |v, _| {
+        v.view()
+            .map_or_default(|view| view.iter().map(|e| e.name.to_string()).collect())
+    });
+    view.update(cx, |v, _| {
+        v.selection
+            .select_names(all[..4].iter().map(|n| Arc::from(n.as_str())));
+    });
+    let x = bounds.left() + px(200.);
+    let at = |rows: f32| point(x, bounds.top() + row * rows);
+    cx.simulate_mouse_down(at(6.5), MouseButton::Right, Modifiers::control());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(at(2.5), Some(MouseButton::Right), Modifiers::control());
+    let mut names = view.update(cx, |v, _| selected_names(v));
+    names.sort();
+    let mut want = vec![
+        all[0].clone(),
+        all[1].clone(),
+        all[4].clone(),
+        all[5].clone(),
+    ];
+    want.sort();
+    assert_eq!(names, want);
+    cx.simulate_mouse_up(at(2.5), MouseButton::Right, Modifiers::control());
+    cx.run_until_parked();
+    assert!(
+        menu_labels(&view, cx).is_some(),
+        "the selection's menu opens on release"
+    );
+}
+
 /// Details rows end with their last column, like Explorer's: the row (and its selection wash)
 /// covers the columns, and the list right of them is blank background, so a click there clears
 /// the selection and a right-click opens the folder's menu.

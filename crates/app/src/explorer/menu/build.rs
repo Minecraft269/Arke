@@ -68,7 +68,9 @@ impl Explorer {
         }
     }
 
-    /// Right-click on empty space: clear the selection and show the folder menu.
+    /// Right-click on empty space: clear the selection and show the folder menu. Where the press
+    /// can draw a marquee (#3064), the menu waits for the release: a drag draws a box instead, and
+    /// letting go opens the menu for what it selected (`dnd.rs`).
     pub(crate) fn on_list_right_down(
         &mut self,
         event: &MouseDownEvent,
@@ -79,6 +81,13 @@ impl Explorer {
             return;
         }
         self.press.hover_pick = None;
+        if self.right_blank_marquee(event.position) {
+            // The list is focusable. Without this GPUI hands focus back to the list afterwards and
+            // the menu never sees Esc or arrow keys.
+            window.prevent_default();
+            self.note_blank_right_press(event.position, cx);
+            return;
+        }
         if !self.search.mode {
             self.selection.clear();
             self.drop_level_pick();
