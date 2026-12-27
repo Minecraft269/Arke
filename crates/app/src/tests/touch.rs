@@ -424,6 +424,10 @@ fn the_mouse_still_draws_a_marquee(cx: &mut TestAppContext) {
     touch(cx, 1, TouchPhase::Ended, up_to);
     cx.run_until_parked();
     assert_eq!(view.update(cx, |v, _| selected_names(v)).len(), 4);
+    assert!(
+        view.update(cx, |v, _| v.context_menu.open.is_none()),
+        "a swipe without a hold opens no menu (#3064)"
+    );
 
     cx.simulate_mouse_down(blank, MouseButton::Left, Modifiers::none());
     assert!(view.update(cx, |v, _| selected_names(v)).is_empty());
@@ -445,6 +449,66 @@ fn the_mouse_still_draws_a_marquee(cx: &mut TestAppContext) {
         MouseButton::Left,
         Modifiers::none(),
     );
+}
+
+/// #3064: holding in place on empty space opens the folder's menu on lifting the finger, as
+/// holding on an item does for it (and nothing is selected).
+#[gpui::test]
+fn holding_in_place_on_empty_space_opens_the_folder_menu(cx: &mut TestAppContext) {
+    let (view, cx) = many_files(cx, 6);
+    let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
+    assert!(
+        bounds.size.height > row * 8.,
+        "need empty space below the rows: {bounds:?}"
+    );
+    let blank = point(bounds.left() + px(200.), bounds.top() + row * 6.5);
+    touch(cx, 1, TouchPhase::Started, blank);
+    hold(cx);
+    touch(cx, 1, TouchPhase::Ended, blank);
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.selection.is_empty()));
+    assert!(!view.update(cx, |v, _| v.marquee_started_for_test()));
+    let labels = menu_labels(&view, cx).expect("the folder's menu opens");
+    assert_eq!(labels.first(), Some(&format!("{} ›", t!("menu.new"))));
+    cx.update(|_, cx| {
+        assert!(!cx.has_active_drag());
+        assert!(!cx.has_global::<crate::touch_hold::TouchPress>());
+    });
+}
+
+/// #3064: a finger held on empty space and dragged draws a marquee, and lifting it there opens
+/// the menu of what it selected.
+#[gpui::test]
+fn holding_then_dragging_on_empty_space_draws_a_marquee_and_opens_its_menu(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = many_files(cx, 6);
+    let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
+    assert!(
+        bounds.size.height > row * 8.,
+        "need empty space below the rows: {bounds:?}"
+    );
+    let x = bounds.left() + px(200.);
+    let blank = point(x, bounds.top() + row * 6.5);
+    let up_to = point(x + px(40.), bounds.top() + row * 2.5);
+    touch(cx, 1, TouchPhase::Started, blank);
+    hold(cx);
+    swipe(cx, 1, blank, up_to - blank, 8);
+    cx.run_until_parked();
+    touch(cx, 1, TouchPhase::Ended, up_to);
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| selected_names(v)).len(), 4);
+    assert!(view.update(cx, |v, _| v.context_menu.open.is_some()));
+    let labels = menu_labels(&view, cx).expect("the selection's menu opens");
+    assert_ne!(
+        labels.first(),
+        Some(&format!("{} ›", t!("menu.new"))),
+        "{labels:?}"
+    );
+    cx.update(|_, cx| {
+        assert!(!cx.has_active_drag(), "no file drag");
+        assert!(!cx.has_global::<crate::touch_hold::TouchPress>());
+    });
 }
 
 /// A flick glides on after the finger lifts, slowing down, until another touch stops it. GPUI's

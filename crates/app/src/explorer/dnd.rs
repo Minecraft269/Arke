@@ -452,12 +452,16 @@ pub(crate) fn keys_changed_mid_drag(window: &Window, cx: &mut App) {
     });
 }
 
-/// Right button pressed on an item at `at`, not yet moved far enough to count as a drag.
-/// Released in place, it opens the context menu (on release, like Explorer, so it can still
-/// turn into a drag).
+/// Right button pressed on an item (or on empty list space, `blank`) at `at`, not yet moved far
+/// enough to count as a drag. Released in place, it opens the context menu (on release, like
+/// Explorer, so it can still turn into a drag); on empty space a drag draws a marquee instead
+/// (#3064).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RightPress {
     pub(crate) at: Point<Pixels>,
+    /// Pressed on empty list space: past the threshold it draws a marquee (#3064); on an item it
+    /// drags the files.
+    pub(crate) blank: bool,
 }
 
 /// Inputs for the drag image, gathered on the UI thread without touching disk.
@@ -2550,20 +2554,41 @@ impl Explorer {
     /// Right button pressed on an item: remember it; the menu opens on release, or it becomes a
     /// drag once the mouse moves.
     pub(crate) fn note_right_press(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.right_press = Some(RightPress { at });
+        self.right_press = Some(RightPress { at, blank: false });
         cx.notify();
     }
 
-    /// Right button released without dragging: the context menu, where it was released.
+    /// Right button pressed on empty list space: remember it too. Past the threshold it draws a
+    /// marquee (#3064); released in place it clears the selection and opens the folder menu, as a
+    /// right click there always did.
+    pub(crate) fn note_blank_right_press(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.right_press = Some(RightPress { at, blank: true });
+        cx.notify();
+    }
+
+    /// Right button released without dragging: the context menu, where it was released. A box
+    /// drawn from empty space keeps its selection, which the menu is then for (#3064).
     pub(crate) fn right_press_released(
         &mut self,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.right_press.take().is_some() {
-            self.open_context_menu(at, window, cx);
+        let Some(press) = self.right_press.take() else {
+            return;
+        };
+        if press.blank {
+            let dragged = self.right_marquee();
+            if self.marquee.is_some() {
+                self.marquee_up(None, window, cx);
+            }
+            if !dragged && !self.search.mode {
+                // A plain right click on empty space clears the selection, like Explorer.
+                self.selection.clear();
+                self.drop_level_pick();
+            }
         }
+        self.open_context_menu(at, window, cx);
     }
 
     /// The mouse moved with the right button down: past the threshold, start the drag by replaying
@@ -2582,13 +2607,30 @@ impl Explorer {
             // Released somewhere we didn't hear about.
             self.right_press = None;
             self.cancel_early_menu();
-            cx.notify();
+            if self.right_marquee() {
+                self.marquee_up(None, window, cx);
+            } else {
+                cx.notify();
+            }
             return;
         }
         // The same distance as every other drag (the system's drag rectangle).
         let moved = event.position - press.at;
         let threshold = cx.drag_threshold();
-        if moved.x.abs() <= threshold.width && moved.y.abs() <= threshold.height {
+        let past = moved.x.abs() > threshold.width || moved.y.abs() > threshold.height;
+        if press.blank {
+            // Empty list space: past the threshold a box, as a left drag (#3064). The press stays
+            // remembered so the window-wide listener keeps moving the box and hears the release.
+            if !self.right_marquee() {
+                if !past {
+                    return;
+                }
+                self.start_empty_marquee(press.at, event.modifiers.control, MouseButton::Right, cx);
+            }
+            self.marquee_move(event.position, cx);
+            return;
+        }
+        if !past {
             return;
         }
         self.right_press = None;
@@ -2675,7 +2717,11 @@ impl Explorer {
                             // The real release went elsewhere: no menu.
                             let _ = on_up.update(cx, |this, cx| {
                                 this.right_press = None;
-                                cx.notify();
+                                if this.right_marquee() {
+                                    this.marquee_up(None, window, cx);
+                                } else {
+                                    cx.notify();
+                                }
                             });
                             return;
                         }

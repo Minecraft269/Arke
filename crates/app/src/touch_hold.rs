@@ -56,6 +56,12 @@ pub(crate) fn swiped(cx: &App) -> bool {
     cx.try_global::<TouchPress>().is_some_and(|p| p.swiped)
 }
 
+/// Whether the current press comes from a finger held in place (not a swipe): a marquee it draws
+/// from empty space opens its menu when the finger lifts (#3064).
+pub(crate) fn held(cx: &App) -> bool {
+    cx.try_global::<TouchPress>().is_some_and(|p| !p.swiped)
+}
+
 /// Claims the swipe `e` that begins, instead of having it scroll: a left press where the finger
 /// went down, which the finger's moves then move ([`on_swipe`]).
 pub(crate) fn start_swipe(e: &TouchDragEvent, window: &mut Window, cx: &mut App) {

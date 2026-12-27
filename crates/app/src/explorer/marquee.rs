@@ -16,6 +16,10 @@
 //! File Explorer (#2409): on a selected item it drags what is selected, anywhere else, an item
 //! that isn't selected included, it draws a marquee.
 //!
+//! The right button pressed on empty space draws the same box once dragged, and lifting it opens
+//! the menu of what it selected (#3064); a right drag on an item still drags files. A finger held
+//! on empty space and dragged does the same, and lifting it opens that menu too.
+//!
 //! The start point is kept in content coordinates (window minus scroll) so the box grows while
 //! scrolling. Drag events are registered with the window during paint so they arrive outside the
 //! list.
@@ -53,6 +57,8 @@ pub(crate) struct Marquee {
     /// The item whose row's blank space it was started from (#917): that row doesn't drag its
     /// item meanwhile. `None`: started from empty list space.
     row: Option<usize>,
+    /// The button that began the drag: the left one, or the right one from empty space (#3064).
+    button: MouseButton,
 }
 
 /// Visible list bounds (for marquee and auto-scroll)
@@ -122,9 +128,24 @@ impl Explorer {
         if self.columns_active() && event.position.x < self.marquee_origin().x {
             return;
         }
-        let additive = event.modifiers.control;
-        // Click on empty space clears the selection, like Explorer.
-        let base = if self.search.mode {
+        self.start_empty_marquee(
+            event.position,
+            event.modifiers.control,
+            MouseButton::Left,
+            cx,
+        );
+    }
+
+    /// Whether a right press at `position` is on empty space a marquee can be drawn from: the same
+    /// places a left press can (the column view's levels above the current column are not) (#3064).
+    pub(super) fn right_blank_marquee(&self, position: Point<Pixels>) -> bool {
+        self.marquee_allowed() && !(self.columns_active() && position.x < self.marquee_origin().x)
+    }
+
+    /// The selection a box drawn from empty space starts from: the one from before the drag with
+    /// Ctrl, nothing without. A click on empty space clears the selection, like Explorer.
+    fn empty_marquee_base(&mut self, additive: bool) -> Vec<Arc<str>> {
+        if self.search.mode {
             self.search_marquee_base(additive)
         } else {
             self.drop_level_pick();
@@ -133,17 +154,37 @@ impl Explorer {
                 self.cursor = None;
             }
             self.selection.names().cloned().collect()
-        };
+        }
+    }
+
+    /// Starts a marquee from empty space (or the column view's current column) at `position`,
+    /// drawn by `button` (#3064).
+    pub(super) fn start_empty_marquee(
+        &mut self,
+        position: Point<Pixels>,
+        additive: bool,
+        button: MouseButton,
+        cx: &mut Context<Self>,
+    ) {
+        let base = self.empty_marquee_base(additive);
         let offset = self.content_offset();
         self.marquee = Some(Marquee {
-            start: event.position - offset,
-            current: event.position,
+            start: position - offset,
+            current: position,
             base,
             toggle: additive,
             dragging: false,
             row: None,
+            button,
         });
         cx.notify();
+    }
+
+    /// Whether the marquee under way was drawn by the right button, from empty space (#3064).
+    pub(super) fn right_marquee(&self) -> bool {
+        self.marquee
+            .as_ref()
+            .is_some_and(|m| m.button == MouseButton::Right)
     }
 
     /// Whether a finger that went down at `start` in the list and has moved `by` presses there
@@ -214,6 +255,7 @@ impl Explorer {
             toggle,
             dragging: false,
             row: Some(ix),
+            button: MouseButton::Left,
         });
     }
 
@@ -285,7 +327,7 @@ impl Explorer {
         })
     }
 
-    fn marquee_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn marquee_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         // A file drag that started anyway (the press moved on before the row was drawn without
         // its drag) wins over a marquee from that row.
         if self.marquee.as_ref().is_some_and(|m| m.row.is_some()) && cx.has_active_drag() {
@@ -338,7 +380,16 @@ impl Explorer {
         cx.notify();
     }
 
-    fn marquee_up(&mut self, cx: &mut Context<Self>) {
+    /// Ends the box. `at`: where the left button was let go, for a finger that held in place and
+    /// dragged — it opens the menu of what the box selected there (#3064). A right button's box
+    /// opens its menu in `right_press_released` (dnd.rs); a swipe (no hold) draws a box but opens
+    /// no menu.
+    pub(super) fn marquee_up(
+        &mut self,
+        at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(marquee) = self.marquee.take() else {
             return;
         };
@@ -348,6 +399,13 @@ impl Explorer {
             self.press.after_marquee = true;
             self.press.on_release = None;
             self.press.rename = None;
+        }
+        if let Some(at) = at
+            && marquee.dragging
+            && marquee.button == MouseButton::Left
+            && crate::touch_hold::held(cx)
+        {
+            self.open_context_menu(at, window, cx);
         }
         cx.notify();
     }
@@ -584,21 +642,42 @@ impl Explorer {
                     return;
                 }
                 let target = this.clone();
-                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble {
                         target.update(cx, |this, cx| {
+                            // A box drawn by the right button is moved by dnd's right-drag listener
+                            // (#3064).
+                            if this
+                                .marquee
+                                .as_ref()
+                                .is_none_or(|m| m.button != MouseButton::Left)
+                            {
+                                return;
+                            }
                             if e.pressed_button == Some(MouseButton::Left) {
                                 this.marquee_move(e.position, cx);
                             } else {
-                                this.marquee_up(cx);
+                                this.marquee_up(None, window, cx);
                             }
                         });
                     }
                 });
                 let target = this;
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble {
-                        target.update(cx, Self::marquee_up);
+                        target.update(cx, |this, cx| {
+                            if this
+                                .marquee
+                                .as_ref()
+                                .is_none_or(|m| m.button != MouseButton::Left)
+                                || e.button != MouseButton::Left
+                            {
+                                return;
+                            }
+                            // A release that went to another window ends the box without a menu.
+                            let at = (!crate::press_guard::is_cancel(e)).then_some(e.position);
+                            this.marquee_up(at, window, cx);
+                        });
                     }
                 });
             },
